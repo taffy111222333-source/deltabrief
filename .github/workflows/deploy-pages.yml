@@ -21,8 +21,8 @@ jobs:
       run:
         working-directory: src/frontend
     env:
-      # 覆盖任何本地缓存路径配置，确保在 Linux Runner 上使用临时目录
-      npm_config_cache: ${{ runner.temp }}/.npm-cache
+      # 覆盖任何本地缓存路径配置（job 级 env 不支持 runner 上下文，直接使用 Linux /tmp）
+      npm_config_cache: /tmp/.npm-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
