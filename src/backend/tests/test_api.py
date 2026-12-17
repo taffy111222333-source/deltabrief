@@ -10,8 +10,16 @@ from app.config import settings
 from app.database import Base, get_db
 from app.main import app
 from app.models import ChangeItem, ParseJob, Patch
+from app.services.auditor import audit_parse_result, extract_key_tokens
 from app.services.exporter import build_public_snapshot, export_public_snapshot
+from app.services.fetcher import (
+    FetchError,
+    bbcode_to_markdown,
+    fetch_official_announcement,
+    parse_steam_event_html,
+)
 from app.services.parser import LLMCallResult, parse_patch_with_llm, split_announcement
+from app.services.segmenter import segment_announcement
 from seed import (
     PATCH_S12_LAUNCH_ID,
     PATCH_S12_MID_ID,
@@ -95,8 +103,8 @@ def test_public_patches_focus_on_s12_and_use_direct_urls(client: TestClient):
 
     # 12-10 季中：17 条种子中 1 条暖冬节隐藏，公开计数 16
     assert data[0]["counts"]["total"] == 16
-    # 11-05 赛季开启：6 条种子中 1 条联动活动隐藏，公开计数 5
-    assert data[1]["counts"]["total"] == 5
+    # 11-05 赛季开启：11 条种子（含 5 种新弹药）中 1 条联动活动隐藏，公开计数 10
+    assert data[1]["counts"]["total"] == 10
 
     # 尚未发布 upcoming 公告
     up = client.get("/api/patches", params={"release_stage": "upcoming"}).json()
@@ -152,16 +160,25 @@ def test_single_patch_and_mode_isolation(client: TestClient):
 
 
 def test_new_content_category_and_cross_entity_search(client: TestClient):
-    # 11-05 新增内容包含野火与 AN-94
+    # 11-05 新增内容包含野火、AN94 与 5 种新弹药（含引爆弹/爆炸弹、灼烧弹/燃烧弹）
     res_new = client.get(
         "/api/changes",
         params={"patch_id": PATCH_S12_LAUNCH_ID, "mode": "hazard", "category": "content"},
     )
     names = {it["target_name"] for it in res_new.json()["items"]}
     assert "野火（维罗妮卡·卡尔多佐）" in names
-    assert "AN-94突击步枪" in names
+    assert "AN94突击步枪" in names
+    assert ".300BLK TIV（引爆弹）" in names
+    assert ".300BLK TTV（引爆弹）" in names
+    assert "5.56*45mm CINDER（灼烧弹）" in names
+    assert "9*19mm 7N30（穿甲弹）" in names
+    assert "5.45mm SPALL（穿甲弹）" in names
     assert "超临界模式" in names
     assert "天际港" not in names  # 仅全面战场
+
+    # 搜“爆炸弹”与“引爆弹”均能命中 .300BLK TIV / TTV
+    res_exp = client.get("/api/changes", params={"patch_id": PATCH_S12_LAUNCH_ID, "mode": "hazard", "q": "爆炸弹"})
+    assert res_exp.json()["total"] == 2
 
     # 搜“露娜”命中关联弹药 CINDER 燃烧弹
     res_luna = client.get("/api/changes", params={"mode": "all", "q": "露娜"})
@@ -302,16 +319,32 @@ def test_parser_keeps_content_visible_and_hides_event(db_session):
         ],
     }
 
+    # 用简短清晰文本测试单次单元解析（避免多单元重复触发同一个 mock）
+    patch.raw_content = (
+        "# 【测试热更】\n"
+        "- [全模式] 新增突击干员测试\n"
+        "- [烽火地带] 骨架狙击枪托：操纵速度由 4 提升至 6\n"
+        "- [全模式] 签到活动开启"
+    )
+    db_session.commit()
+
     def fake_caller(_sys: str, _usr: str) -> LLMCallResult:
+        # 补上对应 source_block_ids (L002/L003/L004)
+        mock_json["items"][0]["source_block_ids"] = ["L002"]
+        mock_json["items"][1]["source_block_ids"] = ["L003"]
+        mock_json["items"][2]["source_block_ids"] = ["L004"]
         return LLMCallResult(
             content=f"```json\n{json.dumps(mock_json, ensure_ascii=False)}\n```",
             prompt_tokens=150,
             output_tokens=260,
         )
 
-    job, items = parse_patch_with_llm(db_session, patch, caller=fake_caller)
+    job, items, audit = parse_patch_with_llm(db_session, patch, caller=fake_caller)
     assert job.status == "success"
+    assert job.prompt_version == "v2.0"
     assert job.parsed_count == 3
+    assert audit["coverage_ratio"] == 1.0
+    assert audit["missing_count"] == 0
 
     by_name = {x.target_name: x for x in items}
     # content 新增实装内容必须默认展示！
@@ -323,11 +356,161 @@ def test_parser_keeps_content_visible_and_hides_event(db_session):
     assert db_session.query(ParseJob).filter(ParseJob.patch_id == PATCH_UPCOMING_DRAFT_ID).count() == 1
 
 
+def test_parser_v2_targeted_retry_recovers_missed_ammo(db_session):
+    patch = Patch(
+        title="弹药补抽测试",
+        patch_date="2026-12-20",
+        patch_type="season",
+        release_stage="upcoming",
+        raw_content="# 【新增弹药】\n● 新增.300BLK TIV 引爆弹\n● 新增.300BLK TTV 引爆弹",
+    )
+    db_session.add(patch)
+    db_session.commit()
+
+    calls: list[str] = []
+
+    def flaky_caller(_sys: str, user_prompt: str) -> LLMCallResult:
+        calls.append(user_prompt)
+        if len(calls) == 1:
+            # 第一轮故意漏掉 L003 (.300BLK TTV)
+            payload = {
+                "items": [
+                    {
+                        "category": "content",
+                        "modes": ["hazard"],
+                        "target_type": "ammo",
+                        "target_name": ".300BLK TIV",
+                        "attribute_raw": "新增引爆弹",
+                        "value_type": "mechanic",
+                        "direction": "new",
+                        "change_summary": "新增 .300BLK TIV 引爆弹",
+                        "raw_snippet": "● 新增.300BLK TIV 引爆弹",
+                        "source_block_ids": ["L002"],
+                    }
+                ],
+                "ignored_blocks": [],
+            }
+        else:
+            # 确认补抽 prompt 明确指出了未覆盖行号 L003
+            assert "L003" in user_prompt
+            payload = {
+                "items": [
+                    {
+                        "category": "content",
+                        "modes": ["hazard"],
+                        "target_type": "ammo",
+                        "target_name": ".300BLK TTV",
+                        "attribute_raw": "新增引爆弹",
+                        "value_type": "mechanic",
+                        "direction": "new",
+                        "change_summary": "新增 .300BLK TTV 引爆弹",
+                        "raw_snippet": "● 新增.300BLK TTV 引爆弹",
+                        "source_block_ids": ["L003"],
+                    }
+                ],
+                "ignored_blocks": [],
+            }
+        return LLMCallResult(content=json.dumps(payload, ensure_ascii=False), prompt_tokens=50, output_tokens=80)
+
+    job, items, audit = parse_patch_with_llm(db_session, patch, caller=flaky_caller)
+    assert len(calls) == 2
+    assert {it.target_name for it in items} == {".300BLK TIV", ".300BLK TTV"}
+    assert audit["coverage_ratio"] == 1.0
+    assert audit["missing_count"] == 0
+    assert job.audit_json is not None
+
+
+def test_fetcher_bbcode_and_host_whitelist():
+    import html as hmod
+
+    md, imgs = bbcode_to_markdown(
+        "[h1][b]【玩法更新】[/b][/h1][p]●&nbsp;新增.300BLK TIV[/p][img]https://example.com/a.png[/img]"
+    )
+    assert "# 【玩法更新】" in md
+    assert "● 新增.300BLK TIV" in md
+    assert imgs == 1
+
+    store = json.dumps(
+        [
+            {
+                "rtime32_start_time": 1793836800,
+                "announcement_body": {
+                    "headline": "测试公告",
+                    "body": "[h2]新增弹药[/h2][p]● 新增.300BLK TIV[/p]",
+                },
+            }
+        ],
+        ensure_ascii=False,
+    )
+    fake_html = f'<div data-partnereventstore="{hmod.escape(store, quote=True)}"></div>'
+    parsed = parse_steam_event_html(fake_html, "https://store.steampowered.com/news/app/2507950/view/1?l=schinese")
+    assert parsed.title == "测试公告"
+    assert "## 新增弹药" in parsed.raw_content
+
+    with pytest.raises(FetchError, match="白名单"):
+        fetch_official_announcement("http://127.0.0.1:8000/secret")
+    with pytest.raises(FetchError, match="JS 动态渲染"):
+        fetch_official_announcement("https://df.qq.com/cp/a20240906main/newsdetail.html?id=123")
+
+
+def test_segmenter_mode_stack_and_auditor():
+    text = (
+        "干员朋友们好：\n"
+        "# 【玩法更新】\n"
+        "## AZ3（烽火地带）\n"
+        "● 新增超临界\n"
+        "## 【新增弹药】\n"
+        "● 新增.300BLK TIV\n"
+        "○ 拥有4级穿透水平的引爆弹；\n"
+        "● 新增.300BLK TTV\n"
+    )
+    blocks, units = segment_announcement(text)
+    assert blocks[0].kind == "boilerplate"
+    ammo_unit = next(u for u in units if "【新增弹药】" in u.heading_path)
+    # 兄弟小节 AZ3 的 hazard 不能串到 【新增弹药】
+    assert ammo_unit.inferred_mode is None
+
+    assert "TIV" in extract_key_tokens("● 新增.300BLK TIV")
+    assert "引爆弹" in extract_key_tokens("○ 拥有4级穿透水平的引爆弹；")
+
+    bad_item = {
+        "id": "1",
+        "target_name": "配套弹药",
+        "parent_name": None,
+        "attribute_raw": "新增",
+        "change_summary": "新增多种弹药",
+        "value_before": None,
+        "value_after": None,
+        "raw_snippet": "",
+        "source_block_ids": ["L006"],
+    }
+    rep = audit_parse_result(text, [bad_item], [], blocks=blocks)
+    assert rep["warning_count"] == 1
+    assert "TIV" in rep["entity_warnings"][0]["missing_tokens"]
+    assert "L008" in rep["missing_block_ids"]
+
+
+def test_admin_audit_and_fetch_endpoints(client: TestClient):
+    res_fetch = client.post(
+        "/api/admin/fetch-url",
+        headers=ADMIN_HEADERS,
+        json={"url": "https://df.qq.com/cp/a20240906main/newsdetail.html?id=123"},
+    )
+    assert res_fetch.status_code == 400
+    assert "JS 动态渲染" in res_fetch.json()["detail"]
+
+    res_audit = client.get(f"/api/admin/patches/{PATCH_S12_LAUNCH_ID}/audit", headers=ADMIN_HEADERS)
+    assert res_audit.status_code == 200
+    body = res_audit.json()
+    assert body["substantive_blocks"] > 0
+    assert "L076" in body["covered_block_ids"]
+
+
 def test_static_export_strictly_sanitizes_private_and_draft_data(db_session, tmp_path):
     snapshot, stats = build_public_snapshot(db_session)
     assert stats.exported_patches == 2
     assert stats.skipped_patches == 1
-    assert stats.exported_changes == 21
+    assert stats.exported_changes == 26
     assert stats.skipped_hidden_changes == 2
     assert stats.masked_private_notes == 1
     assert stats.public_notes == 5
@@ -351,4 +534,4 @@ def test_static_export_strictly_sanitizes_private_and_draft_data(db_session, tmp
     export_public_snapshot(db_session, out_file)
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert len(loaded["patches"]) == 2
-    assert len(loaded["changes"]) == 21
+    assert len(loaded["changes"]) == 26

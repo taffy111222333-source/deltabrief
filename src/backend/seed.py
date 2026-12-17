@@ -14,11 +14,22 @@ r"""
 
 import argparse
 import json
+from pathlib import Path
 
 from sqlalchemy import delete
 
 from app.database import SessionLocal, init_db
 from app.models import ChangeItem, ParseJob, Patch
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+RAW_PATCH_DIR = ROOT_DIR / "data" / "raw" / "patches"
+
+
+def _load_raw_patch(filename: str, fallback: str) -> str:
+    path = RAW_PATCH_DIR / filename
+    if path.exists():
+        return path.read_text(encoding="utf-8")
+    return fallback
 
 PATCH_S12_MID_ID = "00000000-0000-4000-8000-000000000101"
 PATCH_S12_LAUNCH_ID = "00000000-0000-4000-8000-000000000102"
@@ -37,25 +48,9 @@ SEED_PATCHES = [
         "source_url": "https://store.steampowered.com/news/app/2507950/view/672888073616360133?l=schinese",
         "summary": "对比 S12 赛季初期：烽火地带新增「纵横巅峰赛」段位玩法；重点加强新干员「野火」与部分武器，削弱 CINDER 燃烧弹与露娜透视联动，全面战场新增 M250 专属配件「磐石供弹弹舱」。",
         "status": "published",
-        "raw_content": (
-            "（摘要存档，完整原文可点击上方官方公告直达链接查看，或直接复制国服官网全文到 /admin 替换。）\n\n"
-            "【一、新增玩法与配件】\n"
-            "- [烽火地带] 全新段位玩法「纵横巅峰赛」：2026年12月11日至2027年1月11日（每日 12:00-次日 02:00）开放，行动等级≥60级解锁；采用公平战备限制（头甲/子弹最高5级，总价值上限250万哈夫币），局内物资无法带出，用于段位积分竞技。\n"
-            "- [全面战场] M250通用机枪：新增专属配件「磐石供弹弹舱」（通过哈夫克军工补给累积时长解锁）。\n\n"
-            "【二、干员平衡性调整】\n"
-            "- [全模式] 野火：重点加强——优化盾式破障器跳砸手感，取消环形烟幕释放时的移速限制，降低被动「愈战愈勇」的触发门槛。\n"
-            "- [全模式] 液氮：优化连发冷凝榴弹操作手感。\n\n"
-            "【三、武器与弹药平衡性调整】\n"
-            "- [全模式] RM277突击步枪：腰际射击精度由 44 提升至 50。\n"
-            "- [烽火地带] SVCH射手步枪：扩容弹匣容量由 20 发提升至 25 发。\n"
-            "- [烽火地带] M14射手步枪：调整多段射程衰减倍率，中远距离伤害衰减放缓。\n"
-            "- [全模式] 5.56×45mm CINDER 燃烧弹：针对露娜敌情透视效果新增内置冷却时间，并修复了后坐力减益不生效的问题。\n"
-            "- [全面战场] MK4冲锋枪：深空镀铬枪管基础伤害由 34 下调至 33。\n"
-            "- [黑潮爆破] CAR-15突击步枪：基础伤害由 27 提升至 32。\n"
-            "- [黑潮爆破] AKS-74U突击步枪：基础伤害由 34 提升至 38。\n\n"
-            "【四、地图优化与活动】\n"
-            "- [全面战场] 天际港：对攻防据点与巡线鱼鹰进行同步调整。\n"
-            "- [全模式] 阿萨拉暖冬节限时活动陆续开启（非平衡性活动噪音，默认隐藏）。"
+        "raw_content": _load_raw_patch(
+            "2026-12-10_S12季中平衡性调整.md",
+            "（未找到本地完整原文文件，请在 /admin 点击「一键拉取原文」。）",
         ),
         "created_at": "2026-12-10T02:00:00Z",
         "updated_at": "2026-12-10T02:00:00Z",
@@ -70,24 +65,11 @@ SEED_PATCHES = [
         "title": "11月5日更新公告丨新赛季【微光】即将开启！",
         "patch_date": "2026-11-05",
         "source_url": "https://df.qq.com/cp/a20240906main/newsdetail.html?id=18310258054969579979",
-        "summary": "对比 S11 赛季：上线全新突击干员「野火」、新武器 AN-94；烽火地带「巴克什」巴别塔重塑并加入阵营对抗，新增绝密玩法 AZ3「超临界」；全面战场新增滨海地图「天际港」。",
+        "summary": "对比 S11 赛季：上线全新突击干员「野火」、新武器 AN94、5 种新弹药（含 .300BLK TIV/TTV 引爆弹、CINDER 灼烧弹等）与新配件；烽火地带「巴克什」焕新并新增 AZ3「超临界」与炫彩收集品质；全面战场新增地图「天际港」。",
         "status": "published",
-        "raw_content": (
-            "（摘要存档，国服官网直达链接见上方；Steam 官方同步公告：https://store.steampowered.com/news/app/2507950/view/676261964507253470?l=schinese）\n\n"
-            "【一、全新干员：野火（维罗妮卡·卡尔多佐）】\n"
-            "- [全模式] 新增突击兵种干员「野火」，主打正面强开团、房区突破与高速转点：\n"
-            "  • 大招【盾式破障器】：展开带防弹护盾的冲撞装置持续冲刺并正面减伤，撞击敌人/墙体/大门触发重击击倒，可跳起砸地。\n"
-            "  • 一技能【双向烟雾发射器】：双模式切换，短按在自身周围释放环形烟幕，长按远程投掷单发烟雾弹。\n"
-            "  • 二技能【高爆手雷】：脱手开始倒计时的高爆手雷，兼具范围伤害与干扰。\n"
-            "  • 被动【愈战愈勇】：击倒敌人或低血量时，短时间大幅提升移速与换弹速度。\n\n"
-            "【二、新增武器与装备】\n"
-            "- [全模式] 新增突击步枪 AN-94，并同步实装配套全新弹药与配件。\n\n"
-            "【三、地图焕新与新玩法】\n"
-            "- [烽火地带] 巴克什地图焕新：巴别塔内部全面重塑，新增阵营对抗机制（阿萨拉卫队 vs 哈夫克集团），支持阵营任务、据点争夺与追猎提示。\n"
-            "- [烽火地带] 新增绝密玩法 AZ3【超临界】：引入不断蔓延的辐射毒圈机制，关闭常规撤离点，需前往指定区域拉闸开启专属撤离通道。\n"
-            "- [全面战场] 新增大型滨海地图「天际港」：包含「巨浪」大事件（防空拦截引发海啸推高水位，改变局部地形）。\n\n"
-            "【四、联动外观活动】\n"
-            "- [全模式] 开启《影之刃零》联动活动（外观奖励，默认隐藏）。"
+        "raw_content": _load_raw_patch(
+            "2026-11-05_S12微光赛季开启.md",
+            "（未找到本地完整原文文件，请在 /admin 使用 Steam 同步链接一键拉取原文。）",
         ),
         "created_at": "2026-11-05T02:00:00Z",
         "updated_at": "2026-11-05T02:00:00Z",
@@ -648,7 +630,7 @@ SEED_ITEMS = [
         "modes_json": json.dumps(["all"]),
         "target_type": "weapon",
         "parent_name": "突击步枪",
-        "target_name": "AN-94突击步枪",
+        "target_name": "AN94突击步枪",
         "related_names_json": "[]",
         "attribute_raw": "全新武器实装",
         "attribute_std": "新增武器",
@@ -661,9 +643,159 @@ SEED_ITEMS = [
         "delta_num": None,
         "direction": "new",
         "impact_level": "high",
-        "change_summary": "新增突击步枪 AN-94 及配套全新弹药与配件，丰富中远距离步枪选择",
+        "change_summary": "新增突击步枪 AN94（官方拼写无连字符），并同步实装配套弹药与配件",
         "dev_intent": None,
-        "raw_snippet": "新增突击步枪 AN-94，并同步实装配套全新弹药与配件。",
+        "raw_snippet": "5、 新武器—AN94突击步枪",
+        "research_note": None,
+        "is_note_public": 0,
+        "is_verified": 1,
+        "is_visible": 1,
+    },
+    {
+        "id": "00000000-0000-4000-9200-000000000011",
+        "patch_id": PATCH_S12_LAUNCH_ID,
+        "sort_order": 3,
+        "category": "content",
+        "modes_json": json.dumps(["hazard"]),
+        "target_type": "ammo",
+        "parent_name": "新增弹药",
+        "target_name": ".300BLK TIV（引爆弹）",
+        "related_names_json": "[]",
+        "attribute_raw": "全新 4 级引爆弹（俗称爆炸弹）",
+        "attribute_std": "新增弹药",
+        "value_type": "mechanic",
+        "value_before": None,
+        "value_after": "4级穿透 · 伤害0.95倍 · 甲伤1倍 · 3秒多次命中爆炸（半径4米）",
+        "unit": None,
+        "value_before_num": None,
+        "value_after_num": None,
+        "delta_num": None,
+        "direction": "new",
+        "impact_level": "high",
+        "change_summary": "新增 4 级穿透引爆弹（玩家常称爆炸弹）.300BLK TIV：弹头内置微型炸药，3 秒内多次命中产生 4 米范围爆炸伤害",
+        "dev_intent": None,
+        "raw_snippet": "● 新增.300BLK TIV：弹头内置微型炸药，连续命中会被引爆；拥有4级穿透水平的引爆弹；基础伤害倍率：0.95倍；护甲伤害倍率：1倍；3秒内命中多次会产生爆炸伤害，爆炸半径4米。",
+        "source_block_ids_json": json.dumps(["L076", "L077", "L078", "L079", "L080", "L081"]),
+        "research_note": None,
+        "is_note_public": 0,
+        "is_verified": 1,
+        "is_visible": 1,
+    },
+    {
+        "id": "00000000-0000-4000-9200-000000000012",
+        "patch_id": PATCH_S12_LAUNCH_ID,
+        "sort_order": 4,
+        "category": "content",
+        "modes_json": json.dumps(["hazard"]),
+        "target_type": "ammo",
+        "parent_name": "新增弹药",
+        "target_name": ".300BLK TTV（引爆弹）",
+        "related_names_json": "[]",
+        "attribute_raw": "全新 5 级引爆弹（俗称爆炸弹）",
+        "attribute_std": "新增弹药",
+        "value_type": "mechanic",
+        "value_before": None,
+        "value_after": "5级穿透 · 伤害0.95倍 · 甲伤1倍 · 3秒多次命中爆炸（半径4米）",
+        "unit": None,
+        "value_before_num": None,
+        "value_after_num": None,
+        "delta_num": None,
+        "direction": "new",
+        "impact_level": "high",
+        "change_summary": "新增 5 级穿透引爆弹（玩家常称爆炸弹）.300BLK TTV：高穿版引爆弹，3 秒内多次命中产生 4 米范围爆炸伤害",
+        "dev_intent": None,
+        "raw_snippet": "● 新增.300BLK TTV：弹头内置微型炸药，连续命中会被引爆；拥有5级穿透水平的引爆弹；基础伤害倍率：0.95倍；护甲伤害倍率：1倍；3秒内命中多次会产生爆炸伤害，爆炸半径4米。",
+        "source_block_ids_json": json.dumps(["L082", "L083", "L084", "L085", "L086", "L087"]),
+        "research_note": None,
+        "is_note_public": 0,
+        "is_verified": 1,
+        "is_visible": 1,
+    },
+    {
+        "id": "00000000-0000-4000-9200-000000000013",
+        "patch_id": PATCH_S12_LAUNCH_ID,
+        "sort_order": 5,
+        "category": "content",
+        "modes_json": json.dumps(["hazard"]),
+        "target_type": "ammo",
+        "parent_name": "新增弹药",
+        "target_name": "5.56*45mm CINDER（灼烧弹）",
+        "related_names_json": "[]",
+        "attribute_raw": "全新 4 级灼烧弹（俗称燃烧弹）",
+        "attribute_std": "新增弹药",
+        "value_type": "mechanic",
+        "value_before": None,
+        "value_after": "4级穿透 · 伤害1倍 · 甲伤1倍 · 命中附加持续灼烧 · 后坐力增大",
+        "unit": None,
+        "value_before_num": None,
+        "value_after_num": None,
+        "delta_num": None,
+        "direction": "new",
+        "impact_level": "high",
+        "change_summary": "新增 4 级穿透灼烧弹（玩家常称燃烧弹）5.56*45mm CINDER：撞击自燃附加持续灼烧，开火时后坐力增大",
+        "dev_intent": None,
+        "raw_snippet": "● 新增5.56*45mm CINDER：锆基发火剂在撞击时自燃，命中目标后附加灼烧效果；拥有4级穿透水平的灼烧弹；开火时武器后座力增大；基础伤害倍率：1倍；护甲伤害倍率：1倍。",
+        "source_block_ids_json": json.dumps(["L088", "L089", "L090", "L091", "L092", "L093"]),
+        "research_note": None,
+        "is_note_public": 0,
+        "is_verified": 1,
+        "is_visible": 1,
+    },
+    {
+        "id": "00000000-0000-4000-9200-000000000014",
+        "patch_id": PATCH_S12_LAUNCH_ID,
+        "sort_order": 6,
+        "category": "content",
+        "modes_json": json.dumps(["hazard"]),
+        "target_type": "ammo",
+        "parent_name": "新增弹药",
+        "target_name": "9*19mm 7N30（穿甲弹）",
+        "related_names_json": "[]",
+        "attribute_raw": "全新 5 级穿甲弹",
+        "attribute_std": "新增弹药",
+        "value_type": "mechanic",
+        "value_before": None,
+        "value_after": "5级穿透 · 伤害0.9倍 · 甲伤0.85倍 · 高性价比 · 后坐力增大",
+        "unit": None,
+        "value_before_num": None,
+        "value_after_num": None,
+        "delta_num": None,
+        "direction": "new",
+        "impact_level": "mid",
+        "change_summary": "新增 5 级穿透穿甲弹 9*19mm 7N30：性价比高，但伤害/甲伤倍率略低且开火后坐力增大",
+        "dev_intent": None,
+        "raw_snippet": "● 新增9*19mm 7N30：发射药质量偏低，性价比虽高但会增大后坐力；拥有5级穿透水平的穿甲弹；基础伤害倍率：0.9倍；护甲伤害倍率：0.85倍。",
+        "source_block_ids_json": json.dumps(["L094", "L095", "L096", "L097", "L098", "L099"]),
+        "research_note": None,
+        "is_note_public": 0,
+        "is_verified": 1,
+        "is_visible": 1,
+    },
+    {
+        "id": "00000000-0000-4000-9200-000000000015",
+        "patch_id": PATCH_S12_LAUNCH_ID,
+        "sort_order": 7,
+        "category": "content",
+        "modes_json": json.dumps(["hazard"]),
+        "target_type": "ammo",
+        "parent_name": "新增弹药",
+        "target_name": "5.45mm SPALL（穿甲弹）",
+        "related_names_json": "[]",
+        "attribute_raw": "全新 4 级穿甲弹",
+        "attribute_std": "新增弹药",
+        "value_type": "mechanic",
+        "value_before": None,
+        "value_after": "4级穿透 · 伤害1倍 · 甲伤1倍 · 延长敌方头甲维修时间",
+        "unit": None,
+        "value_before_num": None,
+        "value_after_num": None,
+        "delta_num": None,
+        "direction": "new",
+        "impact_level": "mid",
+        "change_summary": "新增 4 级穿透穿甲弹 5.45mm SPALL：命中敌人后一段时间内延长其头盔和护甲维修时间",
+        "dev_intent": None,
+        "raw_snippet": "● 新增 5.45mm SPALL：拥有4级穿透水平的穿甲弹；命中敌人后一段时间内延长其头盔和护甲维修时间；基础伤害倍率:1倍；护甲伤害倍率:1倍。",
+        "source_block_ids_json": json.dumps(["L100", "L101", "L102", "L103", "L104"]),
         "research_note": None,
         "is_note_public": 0,
         "is_verified": 1,
@@ -672,7 +804,7 @@ SEED_ITEMS = [
     {
         "id": "00000000-0000-4000-9200-000000000003",
         "patch_id": PATCH_S12_LAUNCH_ID,
-        "sort_order": 3,
+        "sort_order": 8,
         "category": "content",
         "modes_json": json.dumps(["hazard"]),
         "target_type": "map",
@@ -701,7 +833,7 @@ SEED_ITEMS = [
     {
         "id": "00000000-0000-4000-9200-000000000004",
         "patch_id": PATCH_S12_LAUNCH_ID,
-        "sort_order": 4,
+        "sort_order": 9,
         "category": "content",
         "modes_json": json.dumps(["hazard"]),
         "target_type": "system",
@@ -730,7 +862,7 @@ SEED_ITEMS = [
     {
         "id": "00000000-0000-4000-9200-000000000005",
         "patch_id": PATCH_S12_LAUNCH_ID,
-        "sort_order": 5,
+        "sort_order": 10,
         "category": "content",
         "modes_json": json.dumps(["warfare"]),
         "target_type": "map",
@@ -759,7 +891,7 @@ SEED_ITEMS = [
     {
         "id": "00000000-0000-4000-9200-000000000006",
         "patch_id": PATCH_S12_LAUNCH_ID,
-        "sort_order": 6,
+        "sort_order": 11,
         "category": "event",
         "modes_json": json.dumps(["all"]),
         "target_type": "other",

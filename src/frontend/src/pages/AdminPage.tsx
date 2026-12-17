@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   CheckCircle2,
+  Download,
   Loader2,
   Lock,
   LogOut,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react'
 import { ApiError, IS_STATIC_MODE, api } from '../api'
 import { AdminChangeRow } from '../components/AdminChangeRow'
+import { CoveragePanel } from '../components/CoveragePanel'
 import {
   PATCH_TYPE_OPTIONS,
   RELEASE_STAGE_META,
@@ -21,7 +23,10 @@ import {
   isHomepageOnlyUrl,
 } from '../constants'
 import type {
+  AuditBlock,
+  AuditReport,
   ChangeItemAdmin,
+  ModeType,
   ParseJob,
   PatchDetail,
   PatchListItem,
@@ -95,6 +100,8 @@ function AdminWorkbench() {
   const [form, setForm] = useState<PatchFormState>(emptyForm)
   const [items, setItems] = useState<ChangeItemAdmin[]>([])
   const [jobs, setJobs] = useState<ParseJob[]>([])
+  const [audit, setAudit] = useState<AuditReport | null>(null)
+  const [retryingBlockId, setRetryingBlockId] = useState<string | null>(null)
   const [itemFilter, setItemFilter] = useState<'all' | 'unverified' | 'hidden'>('all')
   const [newItemId, setNewItemId] = useState<string | null>(null)
 
@@ -125,10 +132,11 @@ function AdminWorkbench() {
   )
 
   const loadPatchDetail = useCallback(async (activeToken: string, id: string) => {
-    const [detail, changeList, jobList] = await Promise.all([
+    const [detail, changeList, jobList, auditReport] = await Promise.all([
       api.adminGetPatch(activeToken, id),
       api.adminListChanges(activeToken, id),
       api.adminListParseJobs(activeToken, id),
+      api.adminGetPatchAudit(activeToken, id).catch(() => null),
     ])
     setSelectedPatch(detail)
     setForm({
@@ -145,6 +153,7 @@ function AdminWorkbench() {
     })
     setItems(changeList)
     setJobs(jobList)
+    setAudit(auditReport)
   }, [])
 
   // 若 sessionStorage 已有 token，自动校验
@@ -210,7 +219,49 @@ function AdminWorkbench() {
     setForm(emptyForm())
     setItems([])
     setJobs([])
+    setAudit(null)
     setBanner(null)
+  }
+
+  const refreshAudit = useCallback(
+    async (patchId: string) => {
+      try {
+        const rep = await api.adminGetPatchAudit(token, patchId)
+        setAudit(rep)
+      } catch {
+        // ignore transient audit refresh error
+      }
+    },
+    [token],
+  )
+
+  const handleFetchUrl = async () => {
+    const url = form.source_url.trim()
+    if (!url) {
+      setBanner({ type: 'err', text: '请先在下方填入 Steam 官方公告详情页链接。' })
+      return
+    }
+    setBusy('fetch')
+    setBanner(null)
+    try {
+      const res = await api.adminFetchUrl(token, url)
+      setForm((prev) => ({
+        ...prev,
+        title: prev.title.trim() ? prev.title : res.title,
+        patch_date: res.patch_date || prev.patch_date,
+        source_url: res.source_url,
+        raw_content: res.raw_content,
+      }))
+      const warnText = res.warnings.length ? `（${res.warnings.join(' ')}）` : ''
+      setBanner({
+        type: 'ok',
+        text: `已成功拉取官方原文：${res.char_count} 字 / ${res.line_count} 行。${warnText} 请点「保存公告」后再点「AI 自动拆解」。`,
+      })
+    } catch (err) {
+      if (!handleAuthFailure(err)) setBanner({ type: 'err', text: (err as Error).message })
+    } finally {
+      setBusy(null)
+    }
   }
 
   const savePatch = async (): Promise<PatchDetail | null> => {
@@ -241,7 +292,7 @@ function AdminWorkbench() {
         setSelectedId(saved.id)
       }
       setSelectedPatch(saved)
-      await loadPatchList(token, true)
+      await Promise.all([loadPatchList(token, true), refreshAudit(saved.id)])
       setBanner({ type: 'ok', text: '公告已保存。' })
       return saved
     } catch (err) {
@@ -258,16 +309,18 @@ function AdminWorkbench() {
     setBusy('parse')
     setBanner(null)
     try {
-      const res = await api.adminParsePatch(token, saved.id, true)
+      const res = await api.adminParsePatch(token, saved.id, { replace_unverified: true })
       setItems(res.items)
       if (res.summary && !form.summary.trim()) {
         setForm((prev) => ({ ...prev, summary: res.summary ?? '' }))
       }
       setJobs((prev) => [res.job, ...prev])
+      if (res.audit) setAudit(res.audit)
       await loadPatchList(token, true)
+      const cov = res.job.coverage_ratio !== null ? `，覆盖率 ${(res.job.coverage_ratio * 100).toFixed(1)}%（未覆盖 ${res.job.missing_count} / 告警 ${res.job.warning_count}）` : ''
       setBanner({
         type: 'ok',
-        text: `AI 拆解完成：模型 ${res.job.model_name}，拆出 ${res.job.parsed_count} 条，耗时 ${(res.job.latency_ms / 1000).toFixed(1)}s（Token: ${res.job.prompt_tokens} in / ${res.job.output_tokens} out）。`,
+        text: `AI 拆解完成：模型 ${res.job.model_name}（${res.job.prompt_version}），拆出 ${res.job.parsed_count} 条，耗时 ${(res.job.latency_ms / 1000).toFixed(1)}s${cov}。`,
       })
     } catch (err) {
       if (!handleAuthFailure(err)) {
@@ -315,20 +368,44 @@ function AdminWorkbench() {
     }
   }
 
-  const handleAddManualItem = async () => {
+  const handleRetryBlock = async (blockId: string) => {
+    if (!selectedPatch) return
+    setRetryingBlockId(blockId)
+    setBanner(null)
+    try {
+      const res = await api.adminParsePatch(token, selectedPatch.id, {
+        replace_unverified: false,
+        block_ids: [blockId],
+      })
+      setItems(res.items)
+      setJobs((prev) => [res.job, ...prev])
+      if (res.audit) setAudit(res.audit)
+      await loadPatchList(token, true)
+      setBanner({ type: 'ok', text: `已完成对 ${blockId} 所在单元的定向补抽（新增 ${res.job.parsed_count} 条）。` })
+    } catch (err) {
+      if (!handleAuthFailure(err)) setBanner({ type: 'err', text: (err as Error).message })
+    } finally {
+      setRetryingBlockId(null)
+    }
+  }
+
+  const handleAddManualItem = async (fromBlock?: AuditBlock) => {
     let targetPatch = selectedPatch
     if (!targetPatch) {
       targetPatch = await savePatch()
       if (!targetPatch) return
     }
+    const inferredModes: ModeType[] = fromBlock?.inferred_mode
+      ? (fromBlock.inferred_mode.split(',').filter((m) => ['hazard', 'warfare', 'black_tide', 'all'].includes(m)) as ModeType[])
+      : ['hazard']
     try {
       const created = await api.adminCreateChange(token, {
         patch_id: targetPatch.id,
         sort_order: items.length + 1,
         category: 'balance',
-        modes: ['hazard'],
+        modes: inferredModes.length ? inferredModes : ['hazard'],
         target_type: 'weapon',
-        parent_name: null,
+        parent_name: fromBlock?.parent_bullet ? fromBlock.parent_bullet.replace(/^[●○■\-]\s*/, '') : null,
         target_name: '待填写对象',
         related_names: [],
         attribute_raw: '待填写属性',
@@ -342,9 +419,10 @@ function AdminWorkbench() {
         delta_num: null,
         direction: 'adjust',
         impact_level: 'mid',
-        change_summary: '请填写一句话改动摘要',
+        change_summary: fromBlock ? fromBlock.text : '请填写一句话改动摘要',
         dev_intent: null,
-        raw_snippet: '请粘贴对应原文摘录',
+        raw_snippet: fromBlock ? fromBlock.text : '请粘贴对应原文摘录',
+        source_block_ids: fromBlock ? [fromBlock.id] : [],
         research_note: null,
         is_note_public: false,
         is_verified: false,
@@ -353,7 +431,7 @@ function AdminWorkbench() {
       setItems((prev) => [...prev, created])
       setNewItemId(created.id)
       setItemFilter('all')
-      await loadPatchList(token, true)
+      await Promise.all([loadPatchList(token, true), refreshAudit(targetPatch.id)])
     } catch (err) {
       if (!handleAuthFailure(err)) setBanner({ type: 'err', text: (err as Error).message })
     }
@@ -366,7 +444,7 @@ function AdminWorkbench() {
     try {
       const updated = await api.adminUpdateChange(token, id, patch)
       setItems((prev) => prev.map((it) => (it.id === id ? updated : it)))
-      await loadPatchList(token, true)
+      await Promise.all([loadPatchList(token, true), refreshAudit(updated.patch_id)])
       setBanner({ type: 'ok', text: `条目「${updated.target_name}」已保存。` })
     } catch (err) {
       if (!handleAuthFailure(err)) setBanner({ type: 'err', text: (err as Error).message })
@@ -378,7 +456,11 @@ function AdminWorkbench() {
     try {
       await api.adminDeleteChange(token, id)
       setItems((prev) => prev.filter((it) => it.id !== id))
-      await loadPatchList(token, true)
+      if (selectedPatch) {
+        await Promise.all([loadPatchList(token, true), refreshAudit(selectedPatch.id)])
+      } else {
+        await loadPatchList(token, true)
+      }
     } catch (err) {
       if (!handleAuthFailure(err)) setBanner({ type: 'err', text: (err as Error).message })
     }
@@ -594,20 +676,35 @@ function AdminWorkbench() {
                 <option value="global">国际服 (Global)</option>
               </select>
             </label>
-            <label className="space-y-1 text-[11px] text-[#8B949E] sm:col-span-2">
-              <span>官方公告详情页直达链接（勿只填官网首页）</span>
-              <input
-                value={form.source_url}
-                onChange={(e) => setForm({ ...form, source_url: e.target.value })}
-                placeholder="如：https://df.qq.com/cp/a20240906main/newsdetail.html?id=... 或 Steam 公告 /view/..."
-                className={inputCls}
-              />
+            <div className="space-y-1 text-[11px] text-[#8B949E] sm:col-span-2">
+              <label className="block">官方公告详情页直达链接（支持 Steam 中文公告一键拉取，勿只填首页）</label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={form.source_url}
+                  onChange={(e) => setForm({ ...form, source_url: e.target.value })}
+                  placeholder="如：https://store.steampowered.com/news/app/2507950/view/... 或 df.qq.com newsdetail 链接"
+                  className={`${inputCls} flex-1`}
+                />
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={handleFetchUrl}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy === 'fetch' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  一键拉取原文
+                </button>
+              </div>
               {isHomepageOnlyUrl(form.source_url) && (
                 <p className="text-[11px] text-amber-400">
                   提示：当前链接看起来是官网首页，建议换成该期具体公告的详情页链接。
                 </p>
               )}
-            </label>
+            </div>
             <label className="space-y-1 text-[11px] text-[#8B949E] sm:col-span-2">
               <span>一句话版本速览（留空时 AI 拆解会自动生成）</span>
               <input
@@ -701,9 +798,25 @@ function AdminWorkbench() {
               <span>
                 Tokens：{latestJob.prompt_tokens} / {latestJob.output_tokens}
               </span>
+              {latestJob.coverage_ratio !== null && (
+                <span className="text-emerald-300">
+                  覆盖率：{(latestJob.coverage_ratio * 100).toFixed(1)}%（漏项 {latestJob.missing_count} / 告警{' '}
+                  {latestJob.warning_count}）
+                </span>
+              )}
             </div>
           )}
         </div>
+
+        {/* 覆盖率与三色原文对照面板 */}
+        {selectedPatch && (
+          <CoveragePanel
+            audit={audit}
+            retryingBlockId={retryingBlockId}
+            onRetryBlock={handleRetryBlock}
+            onCreateFromBlock={(blk) => handleAddManualItem(blk)}
+          />
+        )}
 
         {/* 改动条目审核列表 */}
         <div className="space-y-3">
@@ -734,7 +847,7 @@ function AdminWorkbench() {
 
             <button
               type="button"
-              onClick={handleAddManualItem}
+              onClick={() => handleAddManualItem()}
               className="inline-flex items-center gap-1 rounded-lg border border-[#2C3A4B] bg-[#131A22] px-3 py-1.5 text-xs text-[#E6EDF3] hover:bg-[#1C2530] cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />

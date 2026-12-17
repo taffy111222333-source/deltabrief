@@ -153,6 +153,7 @@ class ChangeItemBase(BaseModel):
     change_summary: str = Field(..., min_length=1)
     dev_intent: str | None = None
     raw_snippet: str = Field(..., min_length=1)
+    source_block_ids: list[str] = Field(default_factory=list)
     research_note: str | None = None
     is_note_public: bool = False
     is_verified: bool = False
@@ -222,6 +223,7 @@ class ChangeItemUpdate(BaseModel):
     change_summary: str | None = Field(default=None, min_length=1)
     dev_intent: str | None = None
     raw_snippet: str | None = Field(default=None, min_length=1)
+    source_block_ids: list[str] | None = None
     research_note: str | None = None
     is_note_public: bool | None = None
     is_verified: bool | None = None
@@ -310,6 +312,7 @@ class ChangeItemAdminOut(BaseModel):
     change_summary: str
     dev_intent: str | None
     raw_snippet: str
+    source_block_ids: list[str]
     research_note: str | None
     is_note_public: bool
     is_verified: bool
@@ -330,6 +333,8 @@ class PaginatedChangesOut(BaseModel):
 class ParseRequest(BaseModel):
     replace_unverified: bool = True
     replace_all: bool = False
+    block_ids: list[str] | None = None
+    enable_retry: bool = True
 
 
 class ParseJobOut(BaseModel):
@@ -342,6 +347,9 @@ class ParseJobOut(BaseModel):
     prompt_tokens: int
     output_tokens: int
     latency_ms: int
+    coverage_ratio: float | None = None
+    missing_count: int = 0
+    warning_count: int = 0
     error_message: str | None
     created_at: str
 
@@ -350,6 +358,28 @@ class ParseResponseOut(BaseModel):
     job: ParseJobOut
     summary: str | None
     items: list[ChangeItemAdminOut]
+    audit: dict | None = None
+
+
+class FetchUrlRequest(BaseModel):
+    url: str = Field(..., min_length=1)
+
+
+class FetchUrlResponse(BaseModel):
+    title: str
+    patch_date: str | None
+    raw_content: str
+    source_url: str
+    image_count: int
+    line_count: int
+    char_count: int
+    provider: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class LLMIgnoredBlock(BaseModel):
+    block_id: str
+    reason: str = "已忽略"
 
 
 class LLMChangeItem(BaseModel):
@@ -373,8 +403,10 @@ class LLMChangeItem(BaseModel):
     change_summary: str
     dev_intent: str | None = None
     raw_snippet: str
+    source_block_ids: list[str] = Field(default_factory=list)
 
 
 class LLMParsePayload(BaseModel):
     summary: str | None = None
     items: list[LLMChangeItem] = Field(default_factory=list)
+    ignored_blocks: list[LLMIgnoredBlock] = Field(default_factory=list)

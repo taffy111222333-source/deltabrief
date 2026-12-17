@@ -1,7 +1,10 @@
+import json
+
 from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import ChangeItem, ParseJob, Patch
+from app.services.auditor import audit_parse_result
 from app.schemas import (
     ChangeItemAdminOut,
     ChangeItemPublicOut,
@@ -175,6 +178,7 @@ def to_change_admin_out(item: ChangeItem) -> ChangeItemAdminOut:
         change_summary=item.change_summary,
         dev_intent=item.dev_intent,
         raw_snippet=item.raw_snippet,
+        source_block_ids=parse_json_str_list(item.source_block_ids_json),
         research_note=item.research_note,
         is_note_public=bool(item.is_note_public),
         is_verified=bool(item.is_verified),
@@ -185,6 +189,17 @@ def to_change_admin_out(item: ChangeItem) -> ChangeItemAdminOut:
 
 
 def to_parse_job_out(job: ParseJob) -> ParseJobOut:
+    coverage_ratio: float | None = None
+    missing_count = 0
+    warning_count = 0
+    if job.audit_json:
+        try:
+            audit = json.loads(job.audit_json)
+            coverage_ratio = audit.get("coverage_ratio")
+            missing_count = int(audit.get("missing_count", 0) or 0)
+            warning_count = int(audit.get("warning_count", 0) or 0)
+        except json.JSONDecodeError:
+            pass
     return ParseJobOut(
         id=job.id,
         patch_id=job.patch_id,
@@ -195,6 +210,53 @@ def to_parse_job_out(job: ParseJob) -> ParseJobOut:
         prompt_tokens=job.prompt_tokens,
         output_tokens=job.output_tokens,
         latency_ms=job.latency_ms,
+        coverage_ratio=coverage_ratio,
+        missing_count=missing_count,
+        warning_count=warning_count,
         error_message=job.error_message,
         created_at=job.created_at,
     )
+
+
+def get_latest_ignored_blocks(db: Session, patch_id: str) -> list[dict]:
+    latest = db.scalar(
+        select(ParseJob)
+        .where(ParseJob.patch_id == patch_id, ParseJob.audit_json.isnot(None))
+        .order_by(ParseJob.created_at.desc())
+        .limit(1)
+    )
+    if not latest or not latest.audit_json:
+        return []
+    try:
+        data = json.loads(latest.audit_json)
+        ignored = data.get("ignored_blocks")
+        if isinstance(ignored, list):
+            return ignored
+    except json.JSONDecodeError:
+        pass
+    return []
+
+
+def build_live_audit_for_patch(db: Session, patch: Patch) -> dict:
+    """结合当前数据库中的 change_items 与最近一次解析的 ignored_blocks 实时计算覆盖率。"""
+    items = db.scalars(
+        select(ChangeItem)
+        .where(ChangeItem.patch_id == patch.id)
+        .order_by(ChangeItem.sort_order.asc())
+    ).all()
+    item_dicts = [
+        {
+            "id": it.id,
+            "target_name": it.target_name,
+            "parent_name": it.parent_name,
+            "attribute_raw": it.attribute_raw,
+            "change_summary": it.change_summary,
+            "value_before": it.value_before,
+            "value_after": it.value_after,
+            "raw_snippet": it.raw_snippet,
+            "source_block_ids_json": it.source_block_ids_json,
+        }
+        for it in items
+    ]
+    ignored = get_latest_ignored_blocks(db, patch.id)
+    return audit_parse_result(patch.raw_content, item_dicts, ignored)

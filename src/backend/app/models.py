@@ -95,6 +95,7 @@ class ChangeItem(Base):
     change_summary: Mapped[str] = mapped_column(Text, nullable=False)
     dev_intent: Mapped[str | None] = mapped_column(Text, nullable=True)
     raw_snippet: Mapped[str] = mapped_column(Text, nullable=False)
+    source_block_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     research_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_note_public: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -120,6 +121,7 @@ class ParseJob(Base):
     prompt_version: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)  # running / success / failed
     raw_llm_output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audit_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

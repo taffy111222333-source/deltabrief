@@ -11,6 +11,8 @@ from app.schemas import (
     ChangeItemAdminOut,
     ChangeItemCreate,
     ChangeItemUpdate,
+    FetchUrlRequest,
+    FetchUrlResponse,
     ParseJobOut,
     ParseRequest,
     ParseResponseOut,
@@ -19,8 +21,10 @@ from app.schemas import (
     PatchListOut,
     PatchUpdate,
 )
+from app.services.fetcher import FetchError, fetch_official_announcement
 from app.services.parser import ParserConfigError, parse_patch_with_llm
 from app.services.queries import (
+    build_live_audit_for_patch,
     compute_patch_counts,
     to_change_admin_out,
     to_parse_job_out,
@@ -34,6 +38,26 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 @router.post("/verify")
 def verify_admin_token() -> dict[str, bool]:
     return {"ok": True}
+
+
+@router.post("/fetch-url", response_model=FetchUrlResponse)
+def admin_fetch_url(payload: FetchUrlRequest) -> FetchUrlResponse:
+    """从官方白名单公告页抓取完整正文（当前支持 Steam 官方中文新闻页）。"""
+    try:
+        res = fetch_official_announcement(payload.url)
+    except FetchError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return FetchUrlResponse(
+        title=res.title,
+        patch_date=res.patch_date,
+        raw_content=res.raw_content,
+        source_url=res.source_url,
+        image_count=res.image_count,
+        line_count=res.line_count,
+        char_count=res.char_count,
+        provider=res.provider,
+        warnings=res.warnings,
+    )
 
 
 # ---------- Patches CRUD ----------
@@ -106,11 +130,13 @@ def admin_parse_patch(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="公告不存在")
     req = payload or ParseRequest()
     try:
-        job, items = parse_patch_with_llm(
+        job, items, audit = parse_patch_with_llm(
             db,
             patch,
             replace_unverified=req.replace_unverified,
             replace_all=req.replace_all,
+            block_ids=req.block_ids,
+            enable_retry=req.enable_retry,
         )
     except ParserConfigError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -124,7 +150,16 @@ def admin_parse_patch(
         job=to_parse_job_out(job),
         summary=patch.summary,
         items=[to_change_admin_out(it) for it in items],
+        audit=audit,
     )
+
+
+@router.get("/patches/{patch_id}/audit")
+def admin_get_patch_audit(patch_id: str, db: Session = Depends(get_db)) -> dict:
+    patch = db.get(Patch, patch_id)
+    if not patch:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="公告不存在")
+    return build_live_audit_for_patch(db, patch)
 
 
 @router.get("/patches/{patch_id}/jobs", response_model=list[ParseJobOut])
@@ -155,7 +190,9 @@ def admin_create_change(payload: ChangeItemCreate, db: Session = Depends(get_db)
     if not db.get(Patch, payload.patch_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="所属公告不存在")
 
-    data = payload.model_dump(exclude={"modes", "related_names", "is_note_public", "is_verified", "is_visible"})
+    data = payload.model_dump(
+        exclude={"modes", "related_names", "source_block_ids", "is_note_public", "is_verified", "is_visible"}
+    )
     if (
         data["value_type"] == "exact"
         and data["value_before_num"] is not None
@@ -169,6 +206,7 @@ def admin_create_change(payload: ChangeItemCreate, db: Session = Depends(get_db)
         **data,
         modes_json=json.dumps(payload.modes, ensure_ascii=False),
         related_names_json=json.dumps(payload.related_names, ensure_ascii=False),
+        source_block_ids_json=json.dumps(payload.source_block_ids, ensure_ascii=False),
         is_note_public=1 if payload.is_note_public else 0,
         is_verified=1 if payload.is_verified else 0,
         is_visible=1 if payload.is_visible else 0,
@@ -194,6 +232,8 @@ def admin_update_change(
         item.modes_json = json.dumps(data.pop("modes"), ensure_ascii=False)
     if "related_names" in data and data["related_names"] is not None:
         item.related_names_json = json.dumps(data.pop("related_names"), ensure_ascii=False)
+    if "source_block_ids" in data and data["source_block_ids"] is not None:
+        item.source_block_ids_json = json.dumps(data.pop("source_block_ids"), ensure_ascii=False)
     for bool_field in ("is_note_public", "is_verified", "is_visible"):
         if bool_field in data and data[bool_field] is not None:
             setattr(item, bool_field, 1 if data.pop(bool_field) else 0)

@@ -40,13 +40,26 @@ def _run_lightweight_migrations(target_engine) -> None:
     from sqlalchemy import inspect, text
 
     inspector = inspect(target_engine)
-    if "patches" in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "patches" in tables:
         cols = {col["name"] for col in inspector.get_columns("patches")}
         if "release_stage" not in cols:
             with target_engine.begin() as conn:
                 conn.execute(
                     text("ALTER TABLE patches ADD COLUMN release_stage TEXT NOT NULL DEFAULT 'current'")
                 )
+    if "change_items" in tables:
+        cols = {col["name"] for col in inspector.get_columns("change_items")}
+        if "source_block_ids_json" not in cols:
+            with target_engine.begin() as conn:
+                conn.execute(
+                    text("ALTER TABLE change_items ADD COLUMN source_block_ids_json TEXT NOT NULL DEFAULT '[]'")
+                )
+    if "parse_jobs" in tables:
+        cols = {col["name"] for col in inspector.get_columns("parse_jobs")}
+        if "audit_json" not in cols:
+            with target_engine.begin() as conn:
+                conn.execute(text("ALTER TABLE parse_jobs ADD COLUMN audit_json TEXT"))
 
 
 def init_db(target_engine=None) -> None:

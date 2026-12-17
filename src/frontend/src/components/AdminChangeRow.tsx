@@ -90,6 +90,7 @@ export function AdminChangeRow({ item, onSave, onDelete, defaultExpanded = false
         change_summary: draft.change_summary,
         dev_intent: draft.dev_intent,
         raw_snippet: draft.raw_snippet,
+        source_block_ids: draft.source_block_ids,
         research_note: draft.research_note,
         is_note_public: draft.is_note_public,
         is_verified: draft.is_verified,
@@ -136,6 +137,16 @@ export function AdminChangeRow({ item, onSave, onDelete, defaultExpanded = false
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {draft.source_block_ids.length > 0 && (
+            <span
+              className="hidden sm:inline rounded bg-[#0B1016] border border-[#222D3A] px-1.5 py-0.5 font-mono text-[10px] text-[#7D8E9F]"
+              title={`对应原文行：${draft.source_block_ids.join(', ')}`}
+            >
+              {draft.source_block_ids.length === 1
+                ? draft.source_block_ids[0]
+                : `${draft.source_block_ids[0]}..${draft.source_block_ids[draft.source_block_ids.length - 1]}`}
+            </span>
+          )}
           {draft.research_note && (
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${

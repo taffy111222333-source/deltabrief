@@ -1,9 +1,11 @@
 import type {
+  AuditReport,
   CategoryType,
   ChangeItemAdmin,
   ChangeItemPublic,
   DirectionCounts,
   DirectionType,
+  FetchUrlResult,
   ModeType,
   PaginatedChanges,
   ParseJob,
@@ -275,13 +277,37 @@ export const api = {
     if (IS_STATIC_MODE) rejectStaticAdmin()
     return request<void>(`/api/admin/patches/${encodeURIComponent(id)}`, { method: 'DELETE' }, token)
   },
-  adminParsePatch(token: string, id: string, replaceUnverified = true) {
+  adminFetchUrl(token: string, url: string) {
+    if (IS_STATIC_MODE) rejectStaticAdmin()
+    return request<FetchUrlResult>(
+      '/api/admin/fetch-url',
+      { method: 'POST', body: JSON.stringify({ url }) },
+      token,
+    )
+  },
+  adminParsePatch(
+    token: string,
+    id: string,
+    opts?: { replace_unverified?: boolean; replace_all?: boolean; block_ids?: string[]; enable_retry?: boolean },
+  ) {
     if (IS_STATIC_MODE) rejectStaticAdmin()
     return request<ParseResponse>(
       `/api/admin/patches/${encodeURIComponent(id)}/parse`,
-      { method: 'POST', body: JSON.stringify({ replace_unverified: replaceUnverified, replace_all: false }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          replace_unverified: opts?.replace_unverified ?? true,
+          replace_all: opts?.replace_all ?? false,
+          block_ids: opts?.block_ids ?? null,
+          enable_retry: opts?.enable_retry ?? true,
+        }),
+      },
       token,
     )
+  },
+  adminGetPatchAudit(token: string, id: string) {
+    if (IS_STATIC_MODE) rejectStaticAdmin()
+    return request<AuditReport>(`/api/admin/patches/${encodeURIComponent(id)}/audit`, undefined, token)
   },
   adminListParseJobs(token: string, id: string) {
     if (IS_STATIC_MODE) rejectStaticAdmin()

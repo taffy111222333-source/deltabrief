@@ -117,6 +117,7 @@ export interface ChangeItemAdmin {
   change_summary: string
   dev_intent: string | null
   raw_snippet: string
+  source_block_ids: string[]
   research_note: string | null
   is_note_public: boolean
   is_verified: boolean
@@ -142,12 +143,65 @@ export interface ParseJob {
   prompt_tokens: number
   output_tokens: number
   latency_ms: number
+  coverage_ratio: number | null
+  missing_count: number
+  warning_count: number
   error_message: string | null
   created_at: string
+}
+
+export interface FetchUrlResult {
+  title: string
+  patch_date: string | null
+  raw_content: string
+  source_url: string
+  image_count: number
+  line_count: number
+  char_count: number
+  provider: string
+  warnings: string[]
+}
+
+export interface EntityWarning {
+  block_id: string
+  missing_tokens: string[]
+  reason: string
+  snippet: string
+}
+
+export interface AuditBlock {
+  id: string
+  line_no: number
+  text: string
+  kind: 'heading' | 'bullet' | 'text' | 'image' | 'boilerplate'
+  level: number
+  heading_path: string[]
+  parent_bullet: string | null
+  inferred_mode: string | null
+  status: 'covered' | 'ignored' | 'missing' | 'heading' | 'image' | 'boilerplate'
+  reason: string | null
+  change_item_ids: string[]
+  warnings: string[]
+}
+
+export interface AuditReport {
+  total_blocks: number
+  substantive_blocks: number
+  covered_count: number
+  ignored_count: number
+  missing_count: number
+  warning_count: number
+  coverage_ratio: number
+  covered_block_ids: string[]
+  ignored_blocks: { block_id: string; reason: string }[]
+  missing_block_ids: string[]
+  entity_warnings: EntityWarning[]
+  blocks: AuditBlock[]
 }
 
 export interface ParseResponse {
   job: ParseJob
   summary: string | null
   items: ChangeItemAdmin[]
+  audit: AuditReport | null
 }
