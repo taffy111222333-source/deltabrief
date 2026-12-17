@@ -1,0 +1,14 @@
+# DeltaBrief v0.1 后端核心依赖
+# 安装方式（已配置缓存到 E 盘）：
+#   $env:PIP_CACHE_DIR="E:\三角洲行动预测开发\.cache\pip"
+#   .\.venv\python.exe -m pip install -r requirements.txt
+
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.32.0,<1.0.0
+sqlalchemy>=2.0.35,<3.0.0
+pydantic>=2.9.0,<3.0.0
+pydantic-settings>=2.6.0,<3.0.0
+python-dotenv>=1.0.1,<2.0.0
+openai>=1.55.0,<3.0.0
+httpx>=0.27.0,<1.0.0
+pytest>=8.3.0,<10.0.0

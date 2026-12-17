@@ -1,0 +1,42 @@
+# 环境变量与密钥（绝不上传）
+.env
+.env.*
+!.env.example
+!.env.static
+
+# Python 后端依赖与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 前端依赖、本地路径配置与构建产物
+src/frontend/.npmrc
+node_modules/
+dist/
+build/
+.vite/
+
+# 本地运行期数据库、向量库与包缓存（默认留在 E 盘，不提交 Git）
+data/db/*.db
+data/db/*.db-shm
+data/db/*.db-wal
+data/db/*.sqlite
+data/db/*.sqlite3
+data/vectors/
+.cache/
+
+# 临时草稿与实验文件
+scratch/
+*.tmp
+*.log
+
+# 操作系统与编辑器杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
